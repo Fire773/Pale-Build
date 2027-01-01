@@ -1,5 +1,5 @@
 name: PaleBuild
-version: '0.2.0'
+version: '0.3.0'
 main: com.palebuild.PaleBuildPlugin
 api-version: '26.3'
 commands:

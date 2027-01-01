@@ -17,16 +17,19 @@ import java.util.concurrent.ThreadLocalRandom;
 
 public final class PaleBuildPlugin extends JavaPlugin {
     private PaletteManager palettes;
+    private BrushManager brushes;
     private record Change(Block block, BlockData data) {}
     private final Map<UUID, Deque<List<Change>>> history = new HashMap<>();
     private final Map<UUID, BukkitTask> running = new HashMap<>();
-    private static final int MAX_UNDO = 10;
+    private static final int MAX_UNDO = 30;
 
     @Override
     public void onEnable() {
         saveDefaultConfig();
         palettes = new PaletteManager(this);
         getServer().getPluginManager().registerEvents(palettes, this);
+        brushes = new BrushManager(this, palettes);
+        getServer().getPluginManager().registerEvents(brushes, this);
     }
 
     @Override
@@ -34,6 +37,7 @@ public final class PaleBuildPlugin extends JavaPlugin {
         if (!(sender instanceof Player p)) { sender.sendMessage("Bu komut sadece oyun içinden kullanılır."); return true; }
         if (args.length >= 1 && args[0].equalsIgnoreCase("undo")) { undo(p); return true; }
         if (args.length >= 1 && args[0].equalsIgnoreCase("palet")) { palettes.command(p, args); return true; }
+        if (args.length >= 1 && args[0].equalsIgnoreCase("brush")) { brushes.command(p, args); return true; }
         if (args.length < 2 || !args[0].equalsIgnoreCase("ev")) { usage(p); return true; }
 
         HouseGenerator.Size size = switch (norm(args[1])) {
@@ -62,11 +66,12 @@ public final class PaleBuildPlugin extends JavaPlugin {
         if (running.containsKey(p.getUniqueId())) { p.sendMessage("Önceki ev hâlâ yapılıyor. /pb undo ile iptal edebilirsin."); return true; }
 
         if (paletteName.equals("rastgele")) paletteName = palettes.randomName(seed);
-        build(p, HouseGenerator.generate(size, floors, seed, palettes.get(paletteName)), seed, paletteName);
+        build(p, p.getLocation().getBlock(), 2, HouseGenerator.generate(size, floors, seed, palettes.get(paletteName)), seed, paletteName);
         return true;
     }
 
-    private void build(Player p, HouseGenerator.House house, long seed, String paletteName) {
+    /** origin: evin önündeki nokta; gap: o noktayla ev arasındaki boşluk. */
+    void build(Player p, Block origin, int gap, HouseGenerator.House house, long seed, String paletteName) {
         // Oyuncunun baktığı yön: ev önüne kurulur, kapı oyuncuya bakar
         StructureRotation rot = switch (p.getFacing()) {
             case WEST -> StructureRotation.CLOCKWISE_90;
@@ -75,16 +80,14 @@ public final class PaleBuildPlugin extends JavaPlugin {
             default -> StructureRotation.NONE;
         };
         World world = p.getWorld();
-        Block origin = p.getLocation().getBlock();
 
         var entries = new ArrayList<>(house.blocks().entrySet());
         entries.sort(Comparator.comparingInt(e -> e.getKey().y()));
 
-        List<Change> before = new ArrayList<>();
-        List<Change> after = new ArrayList<>();
+        Map<Block,BlockData> out = new LinkedHashMap<>();
         for (var e : entries) {
             int x = e.getKey().x() - house.width() / 2;
-            int z = e.getKey().z() + house.front() + 2;
+            int z = e.getKey().z() + house.front() + gap;
             int rx = x, rz = z;
             switch (rot) {
                 case CLOCKWISE_90 -> { rx = -z; rz = x; }
@@ -103,18 +106,30 @@ public final class PaleBuildPlugin extends JavaPlugin {
                 p.sendMessage("Paletteki blok kullanılamadı: " + e.getValue()); return;
             }
             data.rotate(rot);
-            before.add(new Change(b, b.getBlockData()));
-            after.add(new Change(b, data));
+            out.put(b, data);
         }
 
+        p.sendMessage("PaleBuild: seed:" + seed + " palet:" + paletteName + " (" + house.shape() + ")");
+        apply(p, out, true);
+    }
+
+    boolean busy(Player p) { return running.containsKey(p.getUniqueId()); }
+
+    /** Blokları yerleştirir ve geri alınabilmesi için eski hallerini saklar. */
+    void apply(Player p, Map<Block,BlockData> out, boolean animate) {
+        List<Change> before = new ArrayList<>();
+        List<Change> after = new ArrayList<>();
+        out.forEach((b, data) -> {
+            before.add(new Change(b, b.getBlockData()));
+            after.add(new Change(b, data));
+        });
         UUID id = p.getUniqueId();
         Deque<List<Change>> stack = history.computeIfAbsent(id, k -> new ArrayDeque<>());
         stack.push(before);
         if (stack.size() > MAX_UNDO) stack.removeLast();
 
-        p.sendMessage("PaleBuild: seed:" + seed + " palet:" + paletteName + " (" + house.shape() + ")");
-
-        int perTick = getConfig().getInt("blocks-per-tick", 8);
+        int perTick = animate ? getConfig().getInt("blocks-per-tick", 8) : 0;
+        boolean sound = getConfig().getBoolean("build-sound", true);
         if (perTick <= 0) { after.forEach(c -> c.block().setBlockData(c.data(), false)); return; }
 
         running.put(id, new BukkitRunnable() {
@@ -127,6 +142,10 @@ public final class PaleBuildPlugin extends JavaPlugin {
                     // Zaten aynı olan bloklar (ör. hava) animasyonu yavaşlatmasın
                     if (c.block().getBlockData().equals(c.data())) continue;
                     c.block().setBlockData(c.data(), false);
+                    // tick başına tek ses
+                    if (sound && placed == 0 && !c.data().getMaterial().isAir())
+                        c.block().getWorld().playSound(c.block().getLocation(),
+                                c.data().getSoundGroup().getPlaceSound(), 0.8f, 1f);
                     placed++;
                 }
                 if (i >= after.size()) { cancel(); running.remove(id); }
@@ -134,15 +153,15 @@ public final class PaleBuildPlugin extends JavaPlugin {
         }.runTaskTimer(this, 1L, 1L));
     }
 
-    private void undo(Player p) {
+    void undo(Player p) {
         BukkitTask task = running.remove(p.getUniqueId());
         if (task != null) task.cancel();
         Deque<List<Change>> stack = history.get(p.getUniqueId());
-        if (stack == null || stack.isEmpty()) { p.sendMessage("Geri alınacak ev yok."); return; }
+        if (stack == null || stack.isEmpty()) { p.sendMessage("Geri alınacak bir şey yok."); return; }
         List<Change> changes = stack.pop();
         for (int i = changes.size() - 1; i >= 0; i--)
             changes.get(i).block().setBlockData(changes.get(i).data(), false);
-        p.sendMessage("Son ev geri alındı.");
+        p.sendMessage("Son işlem geri alındı.");
     }
 
     static String norm(String s) {
@@ -154,13 +173,15 @@ public final class PaleBuildPlugin extends JavaPlugin {
     private void usage(Player p) {
         p.sendMessage("/pb ev <küçük|orta|büyük> [palet|rastgele] [kat 1-3] [seed:123]");
         p.sendMessage("/pb palet <liste|olustur|duzenle|ayarla|sil>");
+        p.sendMessage("/pb brush <yol|agac|orman|ev>");
         p.sendMessage("/pb undo");
     }
 
     @Override
     public List<String> onTabComplete(CommandSender s, Command c, String label, String[] args) {
         List<String> o = new ArrayList<>();
-        if (args.length == 1) o = List.of("ev", "palet", "undo");
+        if (args.length == 1) o = List.of("ev", "palet", "brush", "undo");
+        else if (args[0].equalsIgnoreCase("brush")) o = brushes.complete(args);
         else if (args[0].equalsIgnoreCase("ev")) {
             if (args.length == 2) o = List.of("küçük", "orta", "büyük");
             else { o.addAll(palettes.names()); o.addAll(List.of("rastgele", "1", "2", "3", "seed:")); }

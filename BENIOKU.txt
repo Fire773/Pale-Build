@@ -1,4 +1,4 @@
-PaleBuild 0.2.0 ALPHA (Paper 26.3)
+PaleBuild 0.3.0 ALPHA (Paper 26.3)
 
 Komutlar (op gerekir):
   /pb ev küçük|orta|büyük [palet|rastgele] [kat 1-3] [seed:123]
@@ -16,3 +16,9 @@ Notlar:
 - 0.1.0'daki seed'ler bu sürümde farklı ev üretir.
 - Aynı evi almak için aynı boyut, kat, seed ve palet gerekir.
 - Undo sunucu kapanınca sıfırlanır; sandık içeriğini geri getirmez.
+
+Fırça (sağ tık uygular, sol tık geri alır):
+  /pb brush yol <toprak|tas|karisik|tugla|blok,blok> [genişlik 1-9]
+  /pb brush agac <mese|ladin|hus|sakura|karamese|rastgele> [küçük|orta|büyük]
+  /pb brush orman <tip|rastgele> [yarıçap 4-24]
+  /pb brush ev <küçük|orta|büyük> [palet|rastgele] [kat]
