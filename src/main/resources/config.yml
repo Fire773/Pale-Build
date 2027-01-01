@@ -1,0 +1,2 @@
+# Tick başına konan blok (20 tick = 1 sn). 0 = ev anında oluşur.
+blocks-per-tick: 8

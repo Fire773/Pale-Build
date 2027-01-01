@@ -1,0 +1,13 @@
+name: PaleBuild
+version: '0.2.0'
+main: com.palebuild.PaleBuildPlugin
+api-version: '26.3'
+commands:
+  palebuild:
+    description: Seed ile ev üretir
+    aliases: [pb]
+    usage: /pb ev|palet|undo
+    permission: palebuild.use
+permissions:
+  palebuild.use:
+    default: op
