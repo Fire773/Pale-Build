@@ -41,21 +41,7 @@ public final class PathGenerator {
         Theme t = THEMES.get(theme);
         String[] surface = t != null ? t.surface : theme.split(",");
 
-        // Catmull-Rom eğrisini sık örnekle: {x, y, z, yön x, yön z}
-        List<double[]> line = new ArrayList<>();
-        for (int i=0; i+1<points.size(); i++) {
-            int[] p0 = points.get(Math.max(0,i-1)), p1 = points.get(i), p2 = points.get(i+1),
-                  p3 = points.get(Math.min(points.size()-1, i+2));
-            int steps = (int)Math.ceil(Math.hypot(p2[0]-p1[0], p2[2]-p1[2])*3)+1;
-            for (int k=0; k<=steps; k++) {
-                double u = (double)k/steps;
-                double x = spline(p0[0],p1[0],p2[0],p3[0],u), z = spline(p0[2],p1[2],p2[2],p3[2],u);
-                double y = p1[1] + (p2[1]-p1[1])*u;
-                double[] prev = line.isEmpty() ? new double[]{p1[0],p1[1],p1[2],1,0} : line.get(line.size()-1);
-                double dx = x-prev[0], dz = z-prev[2], n = Math.hypot(dx,dz);
-                line.add(n < 1e-6 ? new double[]{x,y,z,prev[3],prev[4]} : new double[]{x,y,z,dx/n,dz/n});
-            }
-        }
+        List<double[]> line = sample(points);
 
         // her sütunun eğriye en yakın uzaklığı
         Map<Long,double[]> cells = new LinkedHashMap<>();
@@ -94,6 +80,27 @@ public final class PathGenerator {
 
         if (t != null) lamps(out, line, half, t);
         return new ArrayList<>(out.values());
+    }
+
+    /** Noktalardan geçen Catmull-Rom eğrisi: {x, y, z, yön x, yön z} örnekleri. */
+    static List<double[]> sample(List<int[]> points) {
+        // Catmull-Rom eğrisini sık örnekle: {x, y, z, yön x, yön z}
+        List<double[]> line = new ArrayList<>();
+        for (int i=0; i+1<points.size(); i++) {
+            int[] p0 = points.get(Math.max(0,i-1)), p1 = points.get(i), p2 = points.get(i+1),
+                  p3 = points.get(Math.min(points.size()-1, i+2));
+            int steps = (int)Math.ceil(Math.hypot(p2[0]-p1[0], p2[2]-p1[2])*3)+1;
+            for (int k=0; k<=steps; k++) {
+                double u = (double)k/steps;
+                double x = spline(p0[0],p1[0],p2[0],p3[0],u), z = spline(p0[2],p1[2],p2[2],p3[2],u);
+                double y = p1[1] + (p2[1]-p1[1])*u;
+                double[] prev = line.isEmpty() ? new double[]{p1[0],p1[1],p1[2],1,0} : line.get(line.size()-1);
+                double dx = x-prev[0], dz = z-prev[2], n = Math.hypot(dx,dz);
+                line.add(n < 1e-6 ? new double[]{x,y,z,prev[3],prev[4]} : new double[]{x,y,z,dx/n,dz/n});
+            }
+        }
+
+        return line;
     }
 
     private static String plant(Theme t, String ground, Random r) {

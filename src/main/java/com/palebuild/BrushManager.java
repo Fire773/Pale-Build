@@ -9,6 +9,7 @@ import org.bukkit.World;
 import org.bukkit.block.Block;
 import org.bukkit.block.BlockFace;
 import org.bukkit.block.data.BlockData;
+import org.bukkit.block.structure.StructureRotation;
 import org.bukkit.entity.Player;
 import org.bukkit.event.EventHandler;
 import org.bukkit.event.Listener;
@@ -66,6 +67,11 @@ final class BrushManager implements Listener {
                     String rock = args.length > 3 ? PaleBuildPlugin.norm(args[3]) : "tas";
                     if (s >= 0 && RockGenerator.types().contains(rock)) spec = "kaya " + rock + " " + s;
                 }
+                case "sur", "kapi" -> {
+                    int s = args.length > 2 ? size(args[2]) : 0;
+                    String style = args.length > 3 ? PaleBuildPlugin.norm(args[3]) : "tas";
+                    if ((s == 0 || s == 2) && WallGenerator.styles().contains(style)) spec = type + " " + style + " " + s;
+                }
                 case "agac", "orman" -> {
                     String tree = args.length > 2 ? PaleBuildPlugin.norm(args[2]) : "rastgele";
                     if (!tree.equals("rastgele") && !TreeGenerator.TYPES.contains(tree)) break;
@@ -98,7 +104,8 @@ final class BrushManager implements Listener {
         p.getInventory().setItemInMainHand(item);
         points.remove(p.getUniqueId());
         p.sendMessage("Fırça hazır. Sağ tık: uygula. Sol tık: geri al."
-                + (type.equals("yol") ? " Yol: noktaları sağ tıkla seç, bitirmek için eğilip sağ tıkla." : "")
+                + (type.equals("yol") || type.equals("sur") ? " Noktaları sağ tıkla seç, bitirmek için eğilip sağ tıkla." : "")
+                + (type.equals("sur") ? " Süslü yüz, bitirirken durduğun tarafa bakar." : "")
                 + " Kaldırmak için: /pb brush kapat");
     }
 
@@ -117,6 +124,8 @@ final class BrushManager implements Listener {
     private void usage(Player p) {
         p.sendMessage("/pb brush yol <" + String.join("|", PathGenerator.themes()) + "|blok,blok> [genişlik 1-9]");
         p.sendMessage("/pb brush kaya <küçük|orta|büyük> [" + String.join("|", RockGenerator.types()) + "]");
+        p.sendMessage("/pb brush sur <küçük|büyük> [" + String.join("|", WallGenerator.styles()) + "]");
+        p.sendMessage("/pb brush kapi <küçük|büyük> [stil]");
         p.sendMessage("/pb brush kapat");
         p.sendMessage("/pb brush agac <" + String.join("|", TreeGenerator.TYPES) + "|rastgele> [küçük|orta|büyük]");
         p.sendMessage("/pb brush orman <ağaç tipi|rastgele> [yarıçap 4-24]");
@@ -124,16 +133,18 @@ final class BrushManager implements Listener {
     }
 
     List<String> complete(String[] args) {
-        if (args.length == 2) return List.of("yol", "agac", "orman", "ev", "kaya", "kapat");
+        if (args.length == 2) return List.of("yol", "sur", "kapi", "agac", "orman", "ev", "kaya", "kapat");
         String type = PaleBuildPlugin.norm(args[1]);
         List<String> o = new ArrayList<>();
         if (args.length == 3) {
             if (type.equals("yol")) o.addAll(PathGenerator.themes());
             else if (type.equals("ev") || type.equals("kaya")) o.addAll(SIZES);
+            else if (type.equals("sur") || type.equals("kapi")) o.addAll(List.of("küçük", "büyük"));
             else { o.addAll(TreeGenerator.TYPES); o.add("rastgele"); }
         } else if (args.length == 4) {
             if (type.equals("yol")) o = List.of("1", "3", "5");
             else if (type.equals("kaya")) o = RockGenerator.types();
+            else if (type.equals("sur") || type.equals("kapi")) o = WallGenerator.styles();
             else if (type.equals("agac")) o = SIZES;
             else if (type.equals("orman")) o = List.of("8", "12", "16");
             else { o.addAll(palettes.names()); o.add("rastgele"); }
@@ -172,6 +183,8 @@ final class BrushManager implements Listener {
         String[] a = spec.split(" ");
         switch (a[0]) {
             case "yol" -> path(p, target, a[1], Integer.parseInt(a[2]));
+            case "sur" -> wall(p, target, a[1], a[2].equals("2"));
+            case "kapi" -> gate(p, target, a[1], a[2].equals("2"));
             case "kaya" -> rock(p, target.getRelative(BlockFace.UP), a[1], Integer.parseInt(a[2]));
             case "agac" -> {
                 Map<Block,BlockData> out = new LinkedHashMap<>();
@@ -238,23 +251,30 @@ final class BrushManager implements Listener {
         return null;
     }
 
-    private void path(Player p, Block target, String spec, int width) {
+    /** Noktaları toplar; eğilip sağ tıklanınca listeyi döner. */
+    private List<int[]> collect(Player p, Block target) {
         List<Block> list = points.computeIfAbsent(p.getUniqueId(), k -> new ArrayList<>());
         if (!list.isEmpty() && !list.get(0).getWorld().equals(target.getWorld())) list.clear();
         if (!p.isSneaking()) {
             if (!list.isEmpty()) {
                 Block last = list.get(list.size()-1);
-                if (Math.hypot(target.getX()-last.getX(), target.getZ()-last.getZ()) > 128) { p.sendMessage("Nokta çok uzak (en fazla 128)."); return; }
-                if (last.getX() == target.getX() && last.getZ() == target.getZ()) return;
+                if (Math.hypot(target.getX()-last.getX(), target.getZ()-last.getZ()) > 128) { p.sendMessage("Nokta çok uzak (en fazla 128)."); return null; }
+                if (last.getX() == target.getX() && last.getZ() == target.getZ()) return null;
             }
-            if (list.size() >= 30) { p.sendMessage("En fazla 30 nokta. Eğilip sağ tıkla."); return; }
+            if (list.size() >= 30) { p.sendMessage("En fazla 30 nokta. Eğilip sağ tıkla."); return null; }
             list.add(target);
             p.spawnParticle(Particle.HAPPY_VILLAGER, target.getLocation().add(0.5, 1.3, 0.5), 12, 0.2, 0.3, 0.2);
             p.sendMessage("Nokta " + list.size() + " seçildi.");
-            return;
+            return null;
         }
-        if (list.size() < 2) { p.sendMessage("Önce en az 2 nokta seç."); return; }
-        List<int[]> pts = list.stream().map(b -> new int[]{b.getX(), b.getY(), b.getZ()}).toList();
+        if (list.size() < 2) { p.sendMessage("Önce en az 2 nokta seç."); return null; }
+        points.remove(p.getUniqueId());
+        return list.stream().map(b -> new int[]{b.getX(), b.getY(), b.getZ()}).toList();
+    }
+
+    private void path(Player p, Block target, String spec, int width) {
+        List<int[]> pts = collect(p, target);
+        if (pts == null) return;
         World world = target.getWorld();
         Map<Block,BlockData> out = new LinkedHashMap<>();
         for (PathGenerator.Column c : PathGenerator.generate(pts, width, spec, ThreadLocalRandom.current().nextLong())) {
@@ -268,8 +288,71 @@ final class BrushManager implements Listener {
                 else if (i < 2 && !b.getType().isAir()) out.put(b, data("air"));
             }
         }
-        points.remove(p.getUniqueId());
         plugin.apply(p, out, false);
+    }
+
+    /** Yapı yerleştirirken ezilmesine izin verilen bloklar. */
+    private static boolean replaceable(Block b) {
+        String n = b.getType().getKey().getKey();
+        return b.isPassable() || n.endsWith("_leaves") || NATURAL.contains(n);
+    }
+
+    private void wall(Player p, Block target, String style, boolean big) {
+        List<int[]> pts = collect(p, target);
+        if (pts == null) return;
+        World w = target.getWorld();
+        Map<HouseGenerator.Pos,String> blocks = WallGenerator.wall(pts, big, style,
+                p.getLocation().getX(), p.getLocation().getZ(), ThreadLocalRandom.current().nextLong());
+        if (blocks.size() > 150_000) { p.sendMessage("Sur çok büyük, daha az nokta seç."); return; }
+        Map<Block,BlockData> out = new LinkedHashMap<>();
+        Map<Long,int[]> lowest = new HashMap<>();
+        blocks.forEach((pos, state) -> {
+            if (pos.y() < w.getMinHeight() || pos.y() >= w.getMaxHeight()) return;
+            Block b = w.getBlockAt(pos.x(), pos.y(), pos.z());
+            // mevcut yapıları bozma
+            if (!replaceable(b)) return;
+            out.put(b, data(state));
+            if (!state.equals("air")) lowest.merge(((long)pos.x()<<32) ^ (pos.z() & 0xffffffffL),
+                    new int[]{pos.x(), pos.y(), pos.z()}, (o, n) -> n[1] < o[1] ? n : o);
+        });
+        // eğimli arazide temeli zemine indir
+        for (int[] c : lowest.values()) {
+            BlockData fill = out.get(w.getBlockAt(c[0], c[1], c[2]));
+            for (int y = c[1]-1; y >= Math.max(w.getMinHeight(), c[1]-8); y--) {
+                Block b = w.getBlockAt(c[0], y, c[2]);
+                if (!b.isPassable()) break;
+                if (fill.getMaterial().isOccluding()) out.put(b, fill);
+                else out.put(b, data(style.equals("koyu") ? "cobbled_deepslate" : style.equals("kum") ? "sandstone" : "cobblestone"));
+            }
+        }
+        plugin.apply(p, out, false);
+    }
+
+    private void gate(Player p, Block ground, String style, boolean big) {
+        StructureRotation rot = switch (p.getFacing()) {
+            case WEST -> StructureRotation.CLOCKWISE_90;
+            case NORTH -> StructureRotation.CLOCKWISE_180;
+            case EAST -> StructureRotation.COUNTERCLOCKWISE_90;
+            default -> StructureRotation.NONE;
+        };
+        World w = ground.getWorld();
+        Map<Block,BlockData> out = new LinkedHashMap<>();
+        WallGenerator.gate(big, style, ThreadLocalRandom.current().nextLong()).forEach((pos, state) -> {
+            int x = pos.x(), z = pos.z();
+            int rx = x, rz = z;
+            switch (rot) {
+                case CLOCKWISE_90 -> { rx = -z; rz = x; }
+                case CLOCKWISE_180 -> { rx = -x; rz = -z; }
+                case COUNTERCLOCKWISE_90 -> { rx = z; rz = -x; }
+                default -> { }
+            }
+            int y = ground.getY() + pos.y();
+            if (y < w.getMinHeight() || y >= w.getMaxHeight()) return;
+            BlockData d = data(state);
+            d.rotate(rot);
+            out.put(w.getBlockAt(ground.getX()+rx, y, ground.getZ()+rz), d);
+        });
+        plugin.apply(p, out, true);
     }
 
     private BlockData data(String state) { return plugin.getServer().createBlockData("minecraft:" + state); }
