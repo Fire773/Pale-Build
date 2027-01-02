@@ -2,3 +2,5 @@
 blocks-per-tick: 8
 # İnşa animasyonunda blok sesi
 build-sound: true
+# Geri alınabilecek işlem sayısı
+undo-limit: 200

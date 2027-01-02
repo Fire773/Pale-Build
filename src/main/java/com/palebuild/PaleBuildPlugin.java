@@ -21,7 +21,6 @@ public final class PaleBuildPlugin extends JavaPlugin {
     private record Change(Block block, BlockData data) {}
     private final Map<UUID, Deque<List<Change>>> history = new HashMap<>();
     private final Map<UUID, BukkitTask> running = new HashMap<>();
-    private static final int MAX_UNDO = 30;
 
     @Override
     public void onEnable() {
@@ -126,7 +125,7 @@ public final class PaleBuildPlugin extends JavaPlugin {
         UUID id = p.getUniqueId();
         Deque<List<Change>> stack = history.computeIfAbsent(id, k -> new ArrayDeque<>());
         stack.push(before);
-        if (stack.size() > MAX_UNDO) stack.removeLast();
+        while (stack.size() > Math.max(1, getConfig().getInt("undo-limit", 200))) stack.removeLast();
 
         int perTick = animate ? getConfig().getInt("blocks-per-tick", 8) : 0;
         boolean sound = getConfig().getBoolean("build-sound", true);
@@ -161,7 +160,7 @@ public final class PaleBuildPlugin extends JavaPlugin {
         List<Change> changes = stack.pop();
         for (int i = changes.size() - 1; i >= 0; i--)
             changes.get(i).block().setBlockData(changes.get(i).data(), false);
-        p.sendMessage("Son işlem geri alındı.");
+        p.sendMessage("Son işlem geri alındı. (kalan: " + stack.size() + ")");
     }
 
     static String norm(String s) {
@@ -173,7 +172,7 @@ public final class PaleBuildPlugin extends JavaPlugin {
     private void usage(Player p) {
         p.sendMessage("/pb ev <küçük|orta|büyük> [palet|rastgele] [kat 1-3] [seed:123]");
         p.sendMessage("/pb palet <liste|olustur|duzenle|ayarla|sil>");
-        p.sendMessage("/pb brush <yol|agac|orman|ev>");
+        p.sendMessage("/pb brush <yol|agac|orman|ev|kaya|kapat>");
         p.sendMessage("/pb undo");
     }
 

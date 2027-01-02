@@ -4,6 +4,7 @@ import net.kyori.adventure.text.Component;
 import org.bukkit.FluidCollisionMode;
 import org.bukkit.Material;
 import org.bukkit.NamespacedKey;
+import org.bukkit.Particle;
 import org.bukkit.World;
 import org.bukkit.block.Block;
 import org.bukkit.block.BlockFace;
@@ -23,19 +24,12 @@ import java.util.concurrent.ThreadLocalRandom;
 
 /** Fırça eşyası: sağ tık uygular, sol tık geri alır. Ayar eşyanın üzerinde saklanır. */
 final class BrushManager implements Listener {
-    private static final Map<String,String> PATHS = new LinkedHashMap<>();
-    static {
-        PATHS.put("toprak", "dirt_path,dirt_path,dirt_path,coarse_dirt,rooted_dirt");
-        PATHS.put("tas", "cobblestone,stone,andesite,gravel,mossy_cobblestone");
-        PATHS.put("karisik", "dirt_path,dirt_path,gravel,coarse_dirt,cobblestone");
-        PATHS.put("tugla", "stone_bricks,stone_bricks,cracked_stone_bricks,mossy_stone_bricks");
-    }
     private static final List<String> SIZES = List.of("küçük", "orta", "büyük");
 
     private final PaleBuildPlugin plugin;
     private final PaletteManager palettes;
     private final NamespacedKey key;
-    private final Map<UUID,Block> pathStart = new HashMap<>();
+    private final Map<UUID,List<Block>> points = new HashMap<>();
     private final Map<UUID,Long> lastClick = new HashMap<>();
 
     BrushManager(PaleBuildPlugin plugin, PaletteManager palettes) {
@@ -47,25 +41,30 @@ final class BrushManager implements Listener {
         return switch (PaleBuildPlugin.norm(s)) { case "kucuk" -> 0; case "orta" -> 1; case "buyuk" -> 2; default -> -1; };
     }
 
-    private static List<String> pathBlocks(String spec) {
-        List<String> out = new ArrayList<>();
-        for (String s : PATHS.getOrDefault(spec, spec).split(",")) {
+    private static boolean validPath(String spec) {
+        if (PathGenerator.themes().contains(spec)) return true;
+        for (String s : spec.split(",", -1)) {
             Material mat = Material.matchMaterial(s);
-            if (mat == null || !mat.isBlock() || !mat.isSolid()) return null;
-            out.add(mat.getKey().getKey());
+            if (mat == null || !mat.isBlock() || !mat.isSolid() || !mat.getKey().getKey().equals(s)) return false;
         }
-        return out.isEmpty() ? null : out;
+        return true;
     }
 
     void command(Player p, String[] args) {
         String type = args.length > 1 ? PaleBuildPlugin.norm(args[1]) : "";
+        if (type.equals("kapat")) { unload(p); return; }
         String spec = null;
         try {
             switch (type) {
                 case "yol" -> {
-                    String pal = args.length > 2 ? args[2].toLowerCase(Locale.ROOT) : "toprak";
+                    String pal = args.length > 2 ? args[2].toLowerCase(Locale.ROOT) : "doga";
                     int width = args.length > 3 ? Integer.parseInt(args[3]) : 3;
-                    if (pathBlocks(pal) != null && width >= 1 && width <= 9) spec = "yol " + pal + " " + width;
+                    if (validPath(pal) && width >= 1 && width <= 9) spec = "yol " + pal + " " + width;
+                }
+                case "kaya" -> {
+                    int s = args.length > 2 ? size(args[2]) : 1;
+                    String rock = args.length > 3 ? PaleBuildPlugin.norm(args[3]) : "tas";
+                    if (s >= 0 && RockGenerator.types().contains(rock)) spec = "kaya " + rock + " " + s;
                 }
                 case "agac", "orman" -> {
                     String tree = args.length > 2 ? PaleBuildPlugin.norm(args[2]) : "rastgele";
@@ -91,38 +90,50 @@ final class BrushManager implements Listener {
         if (spec == null) { usage(p); return; }
 
         ItemStack held = p.getInventory().getItemInMainHand();
-        if (!held.getType().isAir() && read(held) == null && p.getInventory().firstEmpty() < 0) {
-            p.sendMessage("Envanterinde boş yer aç."); return;
-        }
-        ItemStack item = new ItemStack(Material.BLAZE_ROD);
+        ItemStack item = held.getType().isAir() ? new ItemStack(Material.BLAZE_ROD) : held;
         ItemMeta meta = item.getItemMeta();
         meta.displayName(Component.text("PaleBrush: " + String.join(" ", Arrays.copyOfRange(args, 1, args.length))));
         meta.getPersistentDataContainer().set(key, PersistentDataType.STRING, spec);
         item.setItemMeta(meta);
-        if (held.getType().isAir() || read(held) != null) p.getInventory().setItemInMainHand(item);
-        else p.getInventory().addItem(item);
-        pathStart.remove(p.getUniqueId());
+        p.getInventory().setItemInMainHand(item);
+        points.remove(p.getUniqueId());
         p.sendMessage("Fırça hazır. Sağ tık: uygula. Sol tık: geri al."
-                + (type.equals("yol") ? " Yol için nokta nokta tıkla, eğilip sağ tık yeni yol başlatır." : ""));
+                + (type.equals("yol") ? " Yol: noktaları sağ tıkla seç, bitirmek için eğilip sağ tıkla." : "")
+                + " Kaldırmak için: /pb brush kapat");
+    }
+
+    private void unload(Player p) {
+        ItemStack held = p.getInventory().getItemInMainHand();
+        if (read(held) == null) { p.sendMessage("Elindeki eşyada fırça yok."); return; }
+        ItemMeta meta = held.getItemMeta();
+        meta.getPersistentDataContainer().remove(key);
+        meta.displayName(null);
+        held.setItemMeta(meta);
+        p.getInventory().setItemInMainHand(held);
+        points.remove(p.getUniqueId());
+        p.sendMessage("Fırça kaldırıldı.");
     }
 
     private void usage(Player p) {
-        p.sendMessage("/pb brush yol <toprak|tas|karisik|tugla|blok,blok> [genişlik 1-9]");
+        p.sendMessage("/pb brush yol <" + String.join("|", PathGenerator.themes()) + "|blok,blok> [genişlik 1-9]");
+        p.sendMessage("/pb brush kaya <küçük|orta|büyük> [" + String.join("|", RockGenerator.types()) + "]");
+        p.sendMessage("/pb brush kapat");
         p.sendMessage("/pb brush agac <" + String.join("|", TreeGenerator.TYPES) + "|rastgele> [küçük|orta|büyük]");
         p.sendMessage("/pb brush orman <ağaç tipi|rastgele> [yarıçap 4-24]");
         p.sendMessage("/pb brush ev <küçük|orta|büyük> [palet|rastgele] [kat 1-3]");
     }
 
     List<String> complete(String[] args) {
-        if (args.length == 2) return List.of("yol", "agac", "orman", "ev");
+        if (args.length == 2) return List.of("yol", "agac", "orman", "ev", "kaya", "kapat");
         String type = PaleBuildPlugin.norm(args[1]);
         List<String> o = new ArrayList<>();
         if (args.length == 3) {
-            if (type.equals("yol")) o.addAll(PATHS.keySet());
-            else if (type.equals("ev")) o.addAll(SIZES);
+            if (type.equals("yol")) o.addAll(PathGenerator.themes());
+            else if (type.equals("ev") || type.equals("kaya")) o.addAll(SIZES);
             else { o.addAll(TreeGenerator.TYPES); o.add("rastgele"); }
         } else if (args.length == 4) {
             if (type.equals("yol")) o = List.of("1", "3", "5");
+            else if (type.equals("kaya")) o = RockGenerator.types();
             else if (type.equals("agac")) o = SIZES;
             else if (type.equals("orman")) o = List.of("8", "12", "16");
             else { o.addAll(palettes.names()); o.add("rastgele"); }
@@ -131,7 +142,7 @@ final class BrushManager implements Listener {
     }
 
     private String read(ItemStack item) {
-        if (item == null || item.getType() != Material.BLAZE_ROD || !item.hasItemMeta()) return null;
+        if (item == null || item.getType().isAir() || !item.hasItemMeta()) return null;
         return item.getItemMeta().getPersistentDataContainer().get(key, PersistentDataType.STRING);
     }
 
@@ -148,7 +159,7 @@ final class BrushManager implements Listener {
         lastClick.put(p.getUniqueId(), now);
 
         if (e.getAction() == Action.LEFT_CLICK_AIR || e.getAction() == Action.LEFT_CLICK_BLOCK) {
-            pathStart.remove(p.getUniqueId());
+            points.remove(p.getUniqueId());
             plugin.undo(p);
             return;
         }
@@ -161,6 +172,7 @@ final class BrushManager implements Listener {
         String[] a = spec.split(" ");
         switch (a[0]) {
             case "yol" -> path(p, target, a[1], Integer.parseInt(a[2]));
+            case "kaya" -> rock(p, target.getRelative(BlockFace.UP), a[1], Integer.parseInt(a[2]));
             case "agac" -> {
                 Map<Block,BlockData> out = new LinkedHashMap<>();
                 tree(out, target.getRelative(BlockFace.UP), a[1], Integer.parseInt(a[2]));
@@ -227,47 +239,57 @@ final class BrushManager implements Listener {
     }
 
     private void path(Player p, Block target, String spec, int width) {
-        Block start = pathStart.get(p.getUniqueId());
-        if (start == null || p.isSneaking() || !start.getWorld().equals(target.getWorld())) {
-            pathStart.put(p.getUniqueId(), target);
-            p.sendMessage("Başlangıç noktası seçildi. Sıradaki noktaya sağ tıkla.");
+        List<Block> list = points.computeIfAbsent(p.getUniqueId(), k -> new ArrayList<>());
+        if (!list.isEmpty() && !list.get(0).getWorld().equals(target.getWorld())) list.clear();
+        if (!p.isSneaking()) {
+            if (!list.isEmpty()) {
+                Block last = list.get(list.size()-1);
+                if (Math.hypot(target.getX()-last.getX(), target.getZ()-last.getZ()) > 128) { p.sendMessage("Nokta çok uzak (en fazla 128)."); return; }
+                if (last.getX() == target.getX() && last.getZ() == target.getZ()) return;
+            }
+            if (list.size() >= 30) { p.sendMessage("En fazla 30 nokta. Eğilip sağ tıkla."); return; }
+            list.add(target);
+            p.spawnParticle(Particle.HAPPY_VILLAGER, target.getLocation().add(0.5, 1.3, 0.5), 12, 0.2, 0.3, 0.2);
+            p.sendMessage("Nokta " + list.size() + " seçildi.");
             return;
         }
-        List<String> blocks = pathBlocks(spec);
-        if (blocks == null) return;
-        double dx = target.getX()-start.getX(), dz = target.getZ()-start.getZ();
-        double len = Math.max(Math.abs(dx), Math.abs(dz));
-        if (len > 128) { p.sendMessage("Noktalar çok uzak (en fazla 128)."); return; }
-
-        ThreadLocalRandom rnd = ThreadLocalRandom.current();
+        if (list.size() < 2) { p.sendMessage("Önce en az 2 nokta seç."); return; }
+        List<int[]> pts = list.stream().map(b -> new int[]{b.getX(), b.getY(), b.getZ()}).toList();
+        World world = target.getWorld();
         Map<Block,BlockData> out = new LinkedHashMap<>();
-        Set<Long> seen = new HashSet<>();
-        int reach = width / 2 + 1;
-        int steps = (int)Math.ceil(len) * 2 + 1;
-        for (int i = 0; i <= steps; i++) {
-            double t = (double)i / steps;
-            double cx = start.getX() + dx*t, cz = start.getZ() + dz*t;
-            int cy = (int)Math.round(start.getY() + (target.getY()-start.getY())*t);
-            for (int ox = -reach; ox <= reach; ox++) for (int oz = -reach; oz <= reach; oz++) {
-                int x = (int)Math.round(cx)+ox, z = (int)Math.round(cz)+oz;
-                double dist = Math.hypot(x-cx, z-cz);
-                if (dist > width/2.0 + 0.2) continue;
-                if (!seen.add(((long)x << 32) ^ (z & 0xffffffffL))) continue;
-                // geniş yollarda kenarları hafif dağıt
-                if (width >= 3 && dist > width/2.0 - 0.5 && rnd.nextInt(100) < 30) continue;
-                Block g = surface(target.getWorld(), x, cy, z);
-                if (g == null || !pavable(g)) continue;
-                out.put(g, plugin.getServer().createBlockData("minecraft:" + blocks.get(rnd.nextInt(blocks.size()))));
-                for (int up = 1; up <= 2; up++) {
-                    Block above = g.getRelative(0, up, 0);
-                    if (above.isPassable() && !above.getType().isAir() && !above.isLiquid())
-                        out.put(above, plugin.getServer().createBlockData("minecraft:air"));
-                }
+        for (PathGenerator.Column c : PathGenerator.generate(pts, width, spec, ThreadLocalRandom.current().nextLong())) {
+            Block g = surface(world, c.x(), c.y(), c.z());
+            if (g == null || !pavable(g)) continue;
+            if (c.ground() != null) out.put(g, data(c.ground()));
+            for (int i = 0; i < c.above().length; i++) {
+                Block b = g.getRelative(0, i+1, 0);
+                if (!b.isPassable() || b.isLiquid()) break;
+                if (c.above()[i] != null) out.put(b, data(c.above()[i]));
+                else if (i < 2 && !b.getType().isAir()) out.put(b, data("air"));
             }
         }
-        pathStart.put(p.getUniqueId(), target);
+        points.remove(p.getUniqueId());
         plugin.apply(p, out, false);
     }
+
+    private BlockData data(String state) { return plugin.getServer().createBlockData("minecraft:" + state); }
+
+    private void rock(Player p, Block base, String type, int size) {
+        World w = base.getWorld();
+        Map<Block,BlockData> out = new LinkedHashMap<>();
+        RockGenerator.generate(type, size, ThreadLocalRandom.current().nextLong()).forEach((pos, state) -> {
+            int y = base.getY() + pos.y();
+            if (y < w.getMinHeight() || y >= w.getMaxHeight()) return;
+            Block b = w.getBlockAt(base.getX() + pos.x(), y, base.getZ() + pos.z());
+            // gömülü kısım doğal zemine, üst kısım sadece boşluğa ve bitkiye
+            String n = b.getType().getKey().getKey();
+            if (b.isPassable() || n.endsWith("_leaves") || (pos.y() < 0 && NATURAL.contains(n))) out.put(b, data(state));
+        });
+        plugin.apply(p, out, true);
+    }
+
+    private static final Set<String> NATURAL = Set.of("grass_block", "dirt", "coarse_dirt", "podzol", "stone", "sand",
+            "gravel", "moss_block", "andesite", "sandstone");
 
     /** Ağaç gövdesi ve yapı bloklarının üstü boyanmaz. */
     private static boolean pavable(Block g) {
